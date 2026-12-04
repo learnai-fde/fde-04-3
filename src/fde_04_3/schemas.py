@@ -47,27 +47,31 @@ class IamPolicyRule(BaseModel):
 
 
 class NetworkBoundaryPolicy(BaseModel):
-    """Network egress and private connectivity requirements."""
+    """Private egress policy plus the endpoints this workload actually needs."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     vpc_id: str = Field(min_length=1)
     private_egress_only: bool = True
     allowed_private_endpoints: list[str] = Field(min_length=1)
+    requested_private_endpoints: list[str] = Field(min_length=1)
 
     @field_validator("vpc_id")
     @classmethod
     def _validate_vpc(cls, value: str) -> str:
         return _require_non_blank(value, "vpc_id")
 
-    @field_validator("allowed_private_endpoints")
+    @field_validator("allowed_private_endpoints", "requested_private_endpoints")
     @classmethod
-    def _validate_endpoints(cls, values: list[str]) -> list[str]:
-        return [_require_non_blank(item, "allowed_private_endpoints") for item in values]
+    def _validate_endpoints(cls, values: list[str], info) -> list[str]:
+        cleaned = [_require_non_blank(item, info.field_name) for item in values]
+        if len(cleaned) != len(set(cleaned)):
+            raise ValueError(f"{info.field_name} must not contain duplicates")
+        return cleaned
 
 
 class SecretLeaseRecord(BaseModel):
-    """Secret reference and lease metadata (never stores raw secret values)."""
+    """Managed secret reference and lease metadata; never stores raw values."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -78,15 +82,40 @@ class SecretLeaseRecord(BaseModel):
     expired: bool = False
     inline_value_present: bool = False
 
-    @field_validator("secret_name", "secret_ref")
+    @field_validator("secret_name")
     @classmethod
-    def _validate_secret_strings(cls, value: str, info) -> str:
-        return _require_non_blank(value, info.field_name)
+    def _validate_secret_name(cls, value: str) -> str:
+        return _require_non_blank(value, "secret_name")
+
+    @field_validator("secret_ref")
+    @classmethod
+    def _validate_secret_ref(cls, value: str) -> str:
+        cleaned = _require_non_blank(value, "secret_ref")
+        supported_prefixes = ("secretsmanager://", "vault://")
+        has_supported_path = any(
+            cleaned.startswith(prefix)
+            and bool(cleaned[len(prefix):].strip("/"))
+            for prefix in supported_prefixes
+        )
+        if (
+            not has_supported_path
+            or any(character.isspace() for character in cleaned)
+            or "?" in cleaned
+            or "#" in cleaned
+        ):
+            raise ValueError(
+                "secret_ref must be a non-blank managed reference using "
+                "secretsmanager:// or vault://, without whitespace, query, or fragment"
+            )
+        return cleaned
 
     @field_validator("lease_ttl_seconds", "max_allowed_ttl_seconds")
     @classmethod
     def _validate_ttls(cls, value: int, info) -> int:
-        return _require_positive_int(value, info.field_name)
+        ttl = _require_positive_int(value, info.field_name)
+        if info.field_name == "max_allowed_ttl_seconds" and ttl > 86400:
+            raise ValueError("max_allowed_ttl_seconds must not exceed 86400")
+        return ttl
 
 
 class RolloutStage(BaseModel):
@@ -123,7 +152,10 @@ class RolloutStage(BaseModel):
     )
     @classmethod
     def _validate_metrics(cls, value: float, info) -> float:
-        return _require_finite_non_negative(value, info.field_name)
+        numeric = _require_finite_non_negative(value, info.field_name)
+        if info.field_name in {"observed_error_rate", "max_error_rate"} and numeric > 1.0:
+            raise ValueError(f"{info.field_name} must be between 0.0 and 1.0")
+        return numeric
 
 
 class DeploymentGateResult(BaseModel):
