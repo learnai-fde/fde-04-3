@@ -12,20 +12,17 @@ from fde_04_3.schemas import (
 
 
 def evaluate_iam_policy(rules: list[IamPolicyRule]) -> tuple[bool, list[str]]:
-    """Verify rules follow least privilege with no wildcards on mutating permissions."""
+    """Reject wildcard actions/resources for every permission, including read-only rules."""
     if not rules:
         return False, ["IAM policy must define at least one rule"]
 
     findings: list[str] = []
     for rule in rules:
-        if rule.mutating and ("*" in rule.action or "*" in rule.resource):
+        if "*" in rule.action or "*" in rule.resource:
             findings.append(
-                f"Mutating IAM rule '{rule.role_name}' uses wildcard scope "
+                f"IAM rule '{rule.role_name}' uses a wildcard "
                 f"(action='{rule.action}', resource='{rule.resource}')"
             )
-        elif rule.action == "*" and rule.resource == "*":
-            findings.append(f"Over-broad wildcard rule on role '{rule.role_name}'")
-
     return len(findings) == 0, findings
 
 
@@ -33,13 +30,21 @@ def evaluate_network_and_secrets(
     network: NetworkBoundaryPolicy,
     secrets: list[SecretLeaseRecord],
 ) -> tuple[bool, list[str]]:
-    """Validate private network egress and short-lived secret lease hygiene."""
+    """Validate private egress, requested endpoint allow-list, and managed secret leases."""
     findings: list[str] = []
 
     if not network.private_egress_only:
-        findings.append(
-            f"VPC '{network.vpc_id}' does not enforce private_egress_only"
-        )
+        findings.append(f"VPC '{network.vpc_id}' does not enforce private_egress_only")
+
+    allowed = set(network.allowed_private_endpoints)
+    for endpoint in network.requested_private_endpoints:
+        if endpoint not in allowed:
+            findings.append(
+                f"Requested endpoint '{endpoint}' is not in the allowed private endpoint list"
+            )
+
+    if not secrets:
+        findings.append("At least one managed secret lease must be configured")
 
     for secret in secrets:
         if secret.inline_value_present:
@@ -58,21 +63,26 @@ def evaluate_network_and_secrets(
 
 
 def evaluate_rollout_stages(stages: list[RolloutStage]) -> tuple[bool, bool, list[str]]:
-    """Evaluate staged canary progression and error/latency rollback thresholds."""
-    if not stages:
-        return False, True, ["Rollout plan must define at least one stage"]
+    """Require a genuine multi-stage canary and enforce rollback telemetry thresholds."""
+    if len(stages) < 2:
+        return False, False, ["Rollout plan must define at least two stages for a canary"]
 
     findings: list[str] = []
     rollback_needed = False
-    prev_pct = 0
+    previous_percent = 0
+    seen_names: set[str] = set()
 
     for stage in stages:
-        if stage.traffic_percent <= prev_pct:
+        if stage.stage_name in seen_names:
+            findings.append(f"Duplicate rollout stage name '{stage.stage_name}'")
+        seen_names.add(stage.stage_name)
+
+        if stage.traffic_percent <= previous_percent:
             findings.append(
                 f"Stage '{stage.stage_name}' traffic ({stage.traffic_percent}%) is not "
-                f"strictly greater than previous stage ({prev_pct}%)"
+                f"strictly greater than previous stage ({previous_percent}%)"
             )
-        prev_pct = stage.traffic_percent
+        previous_percent = stage.traffic_percent
 
         if stage.observed_error_rate > stage.max_error_rate:
             rollback_needed = True
