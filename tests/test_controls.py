@@ -72,7 +72,7 @@ def test_approves_valid_least_privilege_network_secret_and_rollout() -> None:
     assert result.findings == []
 
 
-def test_flags_mutating_wildcard_and_inline_secret() -&gt; None:
+def test_flags_mutating_wildcard_and_inline_secret() -> None:
     iam, network, secrets, stages = _valid_inputs()
     iam.append(
         IamPolicyRule(
@@ -95,7 +95,7 @@ def test_flags_mutating_wildcard_and_inline_secret() -&gt; None:
     assert result.network_and_secrets_ok is False
 
 
-def test_recommends_rollback_when_canary_latency_exceeds_threshold() -&gt; None:
+def test_recommends_rollback_when_canary_latency_exceeds_threshold() -> None:
     iam, network, secrets, stages = _valid_inputs()
     stages[0] = RolloutStage(
         stage_name="canary-10",
@@ -110,7 +110,7 @@ def test_recommends_rollback_when_canary_latency_exceeds_threshold() -&gt; None:
     assert result.rollback_recommended is True
 
 
-def test_rejects_boolean_traffic_percent() -&gt; None:
+def test_rejects_boolean_traffic_percent() -> None:
     with pytest.raises(ValidationError):
         RolloutStage(
             stage_name="bad",
